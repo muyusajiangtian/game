@@ -12,6 +12,7 @@ class Player:
         config = CHARACTER_CONFIGS[character_type]
         self.character_type = character_type
         self.difficulty_config = difficulty_config
+        self.dungeon = None
         self.x = float(x)
         self.y = float(y)
         self.radius = config["radius"]
@@ -99,6 +100,9 @@ class Player:
             self.knockback_vx = 0
         if abs(self.knockback_vy) < 5:
             self.knockback_vy = 0
+
+        if self.dungeon:
+            self.x, self.y = self.dungeon.resolve_collision(self.x, self.y, self.radius)
 
         if self.invincible_timer > 0:
             self.invincible_timer -= dt

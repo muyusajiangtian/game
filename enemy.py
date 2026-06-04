@@ -14,6 +14,7 @@ class EnemyProjectile:
         self.radius = 5
         self.alive = True
         self.lifetime = 3.0
+        self.dungeon = None
 
         dx = target_x - x
         dy = target_y - y
@@ -30,6 +31,8 @@ class EnemyProjectile:
         self.y += self.vy * dt
         self.lifetime -= dt
         if self.lifetime <= 0:
+            self.alive = False
+        if self.dungeon and self.dungeon.is_solid(self.x, self.y):
             self.alive = False
 
     def check_hit_player(self, player):
@@ -51,6 +54,7 @@ class Enemy:
     def __init__(self, x, y, enemy_type, difficulty_config):
         self.x = x
         self.y = y
+        self.dungeon = None
         config = ENEMY_TYPES[enemy_type]
         self.enemy_type = enemy_type
         self.max_hp = int(config["hp"] * difficulty_config["enemy_hp_mult"])
@@ -150,6 +154,9 @@ class Enemy:
             self._ai_boss_teleport(dt, player)
         elif self.ai_type == "boss_breath":
             self._ai_boss_breath(dt, player)
+
+        if self.dungeon:
+            self.x, self.y = self.dungeon.resolve_collision(self.x, self.y, self.radius)
 
     def _ai_chase(self, dt, player):
         dx = player.x - self.x
@@ -252,6 +259,7 @@ class Enemy:
         if self.attack_timer <= 0 and dist < self.attack_range:
             self.attack_timer = self.attack_cooldown
             proj = EnemyProjectile(self.x, self.y, player.x, player.y, self.damage)
+            proj.dungeon = self.dungeon
             self.projectiles.append(proj)
 
     def _ai_boss_slam(self, dt, player):

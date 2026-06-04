@@ -111,8 +111,19 @@ class SkillSystem:
             dy /= dist
 
         dash_dist = 80
-        player.x += dx * dash_dist
-        player.y += dy * dash_dist
+        step_size = 4
+        steps = int(dash_dist / step_size)
+        for _ in range(steps):
+            player.x += dx * step_size
+            player.y += dy * step_size
+            if player.dungeon:
+                new_x, new_y = player.dungeon.resolve_collision(player.x, player.y, player.radius)
+                if abs(new_x - player.x) > 1 or abs(new_y - player.y) > 1:
+                    player.x = new_x
+                    player.y = new_y
+                    break
+                player.x = new_x
+                player.y = new_y
 
         for enemy in enemies:
             if not enemy.alive:
@@ -121,11 +132,15 @@ class SkillSystem:
             ey = enemy.y - player.y
             edist = math.sqrt(ex * ex + ey * ey)
             if edist < skill_range:
+                if player.dungeon and not player.dungeon.line_of_sight(player.x, player.y, enemy.x, enemy.y):
+                    continue
                 killed = enemy.take_damage(damage)
                 if edist > 0:
                     force = 400
                     enemy.x += (ex / edist) * force * 0.3
                     enemy.y += (ey / edist) * force * 0.3
+                    if enemy.dungeon:
+                        enemy.x, enemy.y = enemy.dungeon.resolve_collision(enemy.x, enemy.y, enemy.radius)
                 if killed and on_kill_callback:
                     on_kill_callback(enemy)
 
@@ -144,6 +159,8 @@ class SkillSystem:
             dy = enemy.y - player.y
             dist = math.sqrt(dx * dx + dy * dy)
             if dist < skill_range:
+                if player.dungeon and not player.dungeon.line_of_sight(player.x, player.y, enemy.x, enemy.y):
+                    continue
                 killed = enemy.take_damage(damage)
                 enemy.apply_slow(0.3, 3.0)
                 if killed and on_kill_callback:
@@ -167,8 +184,19 @@ class SkillSystem:
         start_x = player.x
         start_y = player.y
         roll_dist = 120
-        player.x += dx * roll_dist
-        player.y += dy * roll_dist
+        step_size = 4
+        steps = int(roll_dist / step_size)
+        for _ in range(steps):
+            player.x += dx * step_size
+            player.y += dy * step_size
+            if player.dungeon:
+                new_x, new_y = player.dungeon.resolve_collision(player.x, player.y, player.radius)
+                if abs(new_x - player.x) > 1 or abs(new_y - player.y) > 1:
+                    player.x = new_x
+                    player.y = new_y
+                    break
+                player.x = new_x
+                player.y = new_y
 
         player.buff_invincible_timer = 0.5
         player.buff_attack_rate = 3.0

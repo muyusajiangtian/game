@@ -20,6 +20,7 @@ class Bullet:
         self.pierce = pierce
         self.hit_enemies = set()
         self.trail = []
+        self.dungeon = None
 
         dx = target_x - x
         dy = target_y - y
@@ -39,6 +40,10 @@ class Bullet:
 
         self.x += self.vx * dt
         self.y += self.vy * dt
+
+        if self.dungeon and self.dungeon.is_solid(self.x, self.y):
+            self.alive = False
+            return
 
         traveled = math.sqrt(
             (self.x - self.start_x) ** 2 + (self.y - self.start_y) ** 2
@@ -82,6 +87,7 @@ class MeleeSlash:
         self.direction_y = direction_y
         self.hit_enemies = set()
         self.angle = math.atan2(direction_y, direction_x)
+        self.dungeon = None
 
         dist = math.sqrt(direction_x ** 2 + direction_y ** 2)
         if dist > 0:
@@ -97,10 +103,10 @@ class MeleeSlash:
         screen_x = int(self.x - camera_x)
         screen_y = int(self.y - camera_y)
         progress = self.timer / self.lifetime
-        r = int(self.radius * (0.4 + 0.6 * progress))
         alpha = 1.0 - progress
 
-        # 斩击弧线
+        # 弧线半径与伤害判定半径一致
+        r = self.radius
         color = (255, int(120 * alpha), int(30 * alpha))
         sweep_angle = math.pi * 0.8
         start_angle = self.angle - sweep_angle / 2 + progress * math.pi * 0.5
@@ -109,7 +115,6 @@ class MeleeSlash:
         rect = pygame.Rect(screen_x - r, screen_y - r, r * 2, r * 2)
         if r > 5:
             pygame.draw.arc(surface, color, rect, -end_angle, -start_angle, 4)
-            # 内层弧
             inner_r = int(r * 0.6)
             inner_rect = pygame.Rect(screen_x - inner_r, screen_y - inner_r, inner_r * 2, inner_r * 2)
             inner_color = (255, int(200 * alpha), int(100 * alpha))
@@ -144,6 +149,7 @@ class MagicOrb:
         self.hit_enemies = set()
         self.trail = []
         self.orbit_angle = 0
+        self.dungeon = None
 
         dx = target_x - x
         dy = target_y - y
@@ -169,6 +175,11 @@ class MagicOrb:
         self.orbit_angle += dt * 10
         self.x += self.vx * dt
         self.y += self.vy * dt
+
+        if self.dungeon and self.dungeon.is_solid(self.x, self.y):
+            self.explode()
+            return
+
         traveled = math.sqrt(
             (self.x - self.start_x) ** 2 + (self.y - self.start_y) ** 2
         )

@@ -3,7 +3,9 @@ import math
 import random
 from settings import (
     SCREEN_WIDTH, SCREEN_HEIGHT, FPS, TITLE,
-    CHARACTER_CONFIGS, DIFFICULTY_CONFIGS
+    CHARACTER_CONFIGS, DIFFICULTY_CONFIGS,
+    TILE_SIZE, TILE_FLOOR, TILE_WALL, TILE_DOOR, TILE_DOOR_LOCKED,
+    TILE_STAIRS, TILE_VOID
 )
 from player import Player
 from weapon import Weapon, UltimateSystem
@@ -16,6 +18,8 @@ from ui import UI
 from particles import ParticleSystem
 from skill import SkillSystem
 from save_system import SaveSystem
+from dungeon import DungeonFloor
+from minimap import Minimap
 
 
 class ScreenShake:
@@ -83,6 +87,19 @@ class Game:
         self.save_selected = 0
         self.guide_page = 0
 
+        # 地牢系统
+        self.dungeon = None
+        self.minimap = Minimap()
+        self.floor_number = 1
+        self.current_room = None
+        self.last_room = None
+        self.camera_x = 0.0
+        self.camera_y = 0.0
+        self.room_announce_timer = 0.0
+        self.room_announce_text = ""
+        self.floor_transition = False
+        self.floor_transition_timer = 0.0
+
     def start_game(self):
         characters = list(CHARACTER_CONFIGS.keys())
         difficulties = list(DIFFICULTY_CONFIGS.keys())
@@ -90,13 +107,21 @@ class Game:
         self.difficulty_key = difficulties[self.selected_difficulty]
         self.difficulty_config = DIFFICULTY_CONFIGS[self.difficulty_key]
 
-        self.player = Player(0, 0, self.character_type, self.difficulty_config)
+        self.floor_number = 1
+        self.dungeon = DungeonFloor(self.floor_number)
+
+        spawn_x = self.dungeon.entrance_room.center_px
+        spawn_y = self.dungeon.entrance_room.center_py
+
+        self.player = Player(spawn_x, spawn_y, self.character_type, self.difficulty_config)
+        self.player.dungeon = self.dungeon
         self.weapon = Weapon(self.player)
         self.bullets = []
         self.enemies = []
         self.exp_orbs = []
         self.coins = []
         self.wave_manager = WaveManager(self.difficulty_config)
+        self.wave_manager.floor_number = self.floor_number
         self.upgrade_system = UpgradeSystem(self.character_type)
         self.ultimate_system = UltimateSystem()
         self.skill_system = SkillSystem()
@@ -105,7 +130,44 @@ class Game:
         self.screen_shake = ScreenShake()
         self.game_over = False
         self.last_wave = 1
+        self.current_room = self.dungeon.entrance_room
+        self.last_room = self.dungeon.entrance_room
+        self.camera_x = spawn_x - SCREEN_WIDTH // 2
+        self.camera_y = spawn_y - SCREEN_HEIGHT // 2
+        self.floor_transition = False
+        self.floor_transition_timer = 0.0
+
+        self._announce_room("入口大厅")
         self.state = "playing"
+
+    def _announce_room(self, text):
+        self.room_announce_text = text
+        self.room_announce_timer = 2.0
+
+    def _go_next_floor(self):
+        self.floor_transition = True
+        self.floor_transition_timer = 1.0
+        self.floor_number += 1
+        self.dungeon = DungeonFloor(self.floor_number)
+
+        spawn_x = self.dungeon.entrance_room.center_px
+        spawn_y = self.dungeon.entrance_room.center_py
+        self.player.x = spawn_x
+        self.player.y = spawn_y
+        self.player.dungeon = self.dungeon
+        self.wave_manager.floor_number = self.floor_number
+
+        self.bullets = []
+        self.enemies = []
+        self.exp_orbs = []
+        self.coins = []
+
+        self.current_room = self.dungeon.entrance_room
+        self.last_room = self.dungeon.entrance_room
+        self.camera_x = spawn_x - SCREEN_WIDTH // 2
+        self.camera_y = spawn_y - SCREEN_HEIGHT // 2
+
+        self._announce_room(f"地下 {self.floor_number} 层")
 
     def run(self):
         while self.running:
@@ -119,7 +181,16 @@ class Game:
                 self.ui.update(dt)
                 self.screen_shake.update(dt)
                 self.particles.update(dt)
-                if not self.game_over and not self.paused and not self.upgrade_system.choosing and not self.shop_system.active and not self.show_attributes:
+
+                if self.room_announce_timer > 0:
+                    self.room_announce_timer -= dt
+
+                if self.floor_transition:
+                    self.floor_transition_timer -= dt
+                    if self.floor_transition_timer <= 0:
+                        self.floor_transition = False
+
+                if not self.game_over and not self.paused and not self.upgrade_system.choosing and not self.shop_system.active and not self.show_attributes and not self.floor_transition:
                     self._update_input()
                     self._update(dt)
 
@@ -249,9 +320,7 @@ class Game:
             if event.key == pygame.K_r:
                 self.state = "character_select"
                 self.game_over = False
-            elif event.key == pygame.K_ESCAPE:
-                self.state = "main_menu"
-                self.game_over = False
+            return
         elif self.paused:
             if event.key == pygame.K_ESCAPE:
                 self.paused = False
@@ -339,12 +408,26 @@ class Game:
         if not self.player.alive:
             if not self.game_over:
                 self._record_hall_of_fame()
+                # 死亡时删除所有存档，防止读档复活
+                for slot in range(1, 4):
+                    self.save_system.delete_save(slot)
             self.game_over = True
             self.screen_shake.trigger(12, 0.5)
             return
 
+        # 房间检测和状态机
+        self._update_room_state()
+
+        # 检查楼梯
+        self._check_stairs()
+
         # 武器自动攻击
         self.weapon.update(dt, self.player, self.enemies, self.bullets)
+
+        # 设置新子弹的dungeon引用
+        for bullet in self.bullets:
+            if bullet.dungeon is None:
+                bullet.dungeon = self.dungeon
 
         # 大招效果
         self.ultimate_system.update(dt)
@@ -373,6 +456,9 @@ class Game:
                     dy = bullet.y - enemy.y
                     dist_sq = dx * dx + dy * dy
                     if dist_sq < bullet.radius * bullet.radius:
+                        # 近战视线检查
+                        if bullet.dungeon and not bullet.dungeon.line_of_sight(bullet.x, bullet.y, enemy.x, enemy.y):
+                            continue
                         bullet.hit_enemies.add(id(enemy))
                         actual_damage = bullet.damage
                         is_crit = False
@@ -407,6 +493,8 @@ class Game:
                         dy = bullet.y - enemy.y
                         dist_sq = dx * dx + dy * dy
                         if dist_sq < bullet.explosion_radius * bullet.explosion_radius:
+                            if bullet.dungeon and not bullet.dungeon.line_of_sight(bullet.x, bullet.y, enemy.x, enemy.y):
+                                continue
                             bullet.hit_enemies.add(id(enemy))
                             actual_damage = bullet.damage
                             is_crit = False
@@ -482,16 +570,10 @@ class Game:
 
         self.bullets = alive_bullets
 
-        # 敌人AI + 碰撞
+        # 更新波次管理器计时
         self.wave_manager.update(dt, self.player, self.enemies)
 
-        # 波次公告
-        if self.wave_manager.wave != self.last_wave:
-            self.last_wave = self.wave_manager.wave
-            self.ui.announce_wave(self.last_wave)
-            if self.last_wave > 1 and (self.last_wave - 1) % 3 == 0:
-                self.shop_system.open_shop()
-
+        # 敌人AI + 碰撞
         alive_enemies = []
         for enemy in self.enemies:
             enemy.update(dt, self.player)
@@ -549,6 +631,9 @@ class Game:
                 alive_enemies.append(enemy)
         self.enemies = alive_enemies
 
+        # 检查房间清理完成
+        self._check_room_cleared()
+
         # 经验球
         alive_orbs = []
         for orb in self.exp_orbs:
@@ -574,6 +659,92 @@ class Game:
                 self.particles.emit_coin_pickup(self.player.x, self.player.y)
         self.coins = alive_coins
 
+    def _update_room_state(self):
+        room = self.dungeon.get_room_at(self.player.x, self.player.y)
+
+        player_tx = int(self.player.x // TILE_SIZE)
+        player_ty = int(self.player.y // TILE_SIZE)
+
+        # 摄像机房间归属：玩家必须在房间内缩1 tile才切换，防止门口抖动
+        if room:
+            inside_for_camera = (room.tx + 1 <= player_tx <= room.tx + room.tw - 2 and
+                                 room.ty + 1 <= player_ty <= room.ty + room.th - 2)
+            if inside_for_camera:
+                self.current_room = room
+            elif self.current_room and not self.current_room.contains_tile(player_tx, player_ty):
+                self.current_room = None
+        else:
+            self.current_room = None
+
+        if room and room != self.last_room:
+            room.explored = True
+
+            # 缓冲判断：玩家中心必须在房间内部2 tiles以上才触发锁门
+            fully_inside = (room.tx + 2 <= player_tx <= room.tx + room.tw - 3 and
+                            room.ty + 2 <= player_ty <= room.ty + room.th - 3)
+
+            if not fully_inside and room.room_type in ("battle", "boss") and not room.cleared:
+                return
+
+            self.last_room = room
+
+            if room.room_type == "battle" and not room.cleared and not room.enemies_spawned:
+                room.enemies_spawned = True
+                self.dungeon.lock_room(room)
+                enemies = self.wave_manager.spawn_for_room(room, self.floor_number, self.dungeon)
+                self.enemies.extend(enemies)
+                self._announce_room("战斗!")
+                self.screen_shake.trigger(3, 0.1)
+
+            elif room.room_type == "boss" and not room.cleared and not room.enemies_spawned:
+                room.enemies_spawned = True
+                self.dungeon.lock_room(room)
+                enemies = self.wave_manager.spawn_boss_for_room(room, self.floor_number, self.dungeon)
+                self.enemies.extend(enemies)
+                self._announce_room("BOSS!")
+                self.screen_shake.trigger(6, 0.3)
+
+            elif room.room_type == "treasure" and not room.cleared:
+                room.cleared = True
+                self.shop_system.open_shop()
+                self._announce_room("宝藏室")
+
+            elif room.room_type == "entrance" and not room.explored:
+                room.explored = True
+
+    def _check_room_cleared(self):
+        if not self.current_room:
+            return
+        if not self.current_room.locked:
+            return
+
+        room_enemies_alive = False
+        for enemy in self.enemies:
+            if enemy.alive:
+                room_enemies_alive = True
+                break
+
+        if not room_enemies_alive:
+            self.current_room.cleared = True
+            self.dungeon.unlock_room(self.current_room)
+            self.wave_manager.on_room_cleared()
+            self._announce_room("房间清理完成!")
+
+            if self.current_room.room_type == "boss":
+                self.dungeon.place_stairs(self.current_room)
+                self._announce_room("楼梯出现了!")
+                self.screen_shake.trigger(8, 0.3)
+
+    def _check_stairs(self):
+        if not self.dungeon.stairs_pos:
+            return
+        sx, sy = self.dungeon.stairs_pos
+        dx = self.player.x - sx
+        dy = self.player.y - sy
+        dist = math.sqrt(dx * dx + dy * dy)
+        if dist < TILE_SIZE:
+            self._go_next_floor()
+
     def _on_enemy_killed(self, enemy):
         self.player.charge_ultimate_on_kill()
         self.particles.emit_death_burst(enemy.x, enemy.y, enemy.color)
@@ -593,6 +764,7 @@ class Game:
                 sx = enemy.x + math.cos(angle) * 20
                 sy = enemy.y + math.sin(angle) * 20
                 child = Enemy(sx, sy, "slime", enemy.difficulty_config)
+                child.dungeon = self.dungeon
                 child.max_hp = enemy.max_hp // 3
                 child.hp = child.max_hp
                 child.radius = 10
@@ -608,7 +780,6 @@ class Game:
             self.screen_shake.trigger(15, 0.5)
 
     def _crit_explosion(self, x, y, damage, source_enemy):
-        """暴击引爆：在暴击目标周围造成范围伤害"""
         explosion_radius = 80
         explosion_damage = int(damage * 0.5)
         self.particles.emit_hit_spark(x, y, color=(255, 140, 0), count=12)
@@ -620,6 +791,8 @@ class Game:
             dy = y - enemy.y
             dist_sq = dx * dx + dy * dy
             if dist_sq < explosion_radius * explosion_radius:
+                if self.dungeon and not self.dungeon.line_of_sight(x, y, enemy.x, enemy.y):
+                    continue
                 killed = enemy.take_damage(explosion_damage)
                 self.particles.add_damage_number(
                     enemy.x, enemy.y - enemy.radius, explosion_damage,
@@ -628,7 +801,41 @@ class Game:
                 if killed:
                     self._on_enemy_killed(enemy)
 
+    def _calculate_camera(self, dt):
+        target_x = self.player.x - SCREEN_WIDTH // 2
+        target_y = self.player.y - SCREEN_HEIGHT // 2
+
+        if self.current_room:
+            room = self.current_room
+            room_left = room.tx * TILE_SIZE
+            room_top = room.ty * TILE_SIZE
+            room_right = (room.tx + room.tw) * TILE_SIZE
+            room_bottom = (room.ty + room.th) * TILE_SIZE
+            room_pixel_w = room_right - room_left
+            room_pixel_h = room_bottom - room_top
+
+            if room_pixel_w <= SCREEN_WIDTH:
+                target_x = room_left + room_pixel_w // 2 - SCREEN_WIDTH // 2
+            else:
+                target_x = max(room_left, min(target_x, room_right - SCREEN_WIDTH))
+
+            if room_pixel_h <= SCREEN_HEIGHT:
+                target_y = room_top + room_pixel_h // 2 - SCREEN_HEIGHT // 2
+            else:
+                target_y = max(room_top, min(target_y, room_bottom - SCREEN_HEIGHT))
+
+        lerp_speed = 8.0
+        factor = min(1.0, lerp_speed * dt)
+        self.camera_x += (target_x - self.camera_x) * factor
+        self.camera_y += (target_y - self.camera_y) * factor
+
+        return self.camera_x + self.screen_shake.offset_x, self.camera_y + self.screen_shake.offset_y
+
     def _save_current_game(self, slot):
+        rooms_explored = [r.explored for r in self.dungeon.rooms]
+        rooms_cleared = [r.cleared for r in self.dungeon.rooms]
+        rooms_enemies_spawned = [r.enemies_spawned for r in self.dungeon.rooms]
+        rooms_locked = [r.locked for r in self.dungeon.rooms]
         state = {
             "character_type": self.character_type,
             "difficulty_key": self.difficulty_key,
@@ -656,6 +863,19 @@ class Game:
             "damage_taken_mult": self.player.damage_taken_mult,
             "applied_upgrades": self.player.applied_upgrades,
             "purchased_items": self.player.purchased_items,
+            "floor_number": self.floor_number,
+            "dungeon_seed": self.dungeon.seed,
+            "rooms_explored": rooms_explored,
+            "rooms_cleared": rooms_cleared,
+            "rooms_enemies_spawned": rooms_enemies_spawned,
+            "rooms_locked": rooms_locked,
+            "player_x": self.player.x,
+            "player_y": self.player.y,
+            "rooms_cleared_count": self.wave_manager.rooms_cleared,
+            "skill_cooldown": self.player.skill_cooldown,
+            "skill_ready": self.player.skill_ready,
+            "ultimate_ready": self.player.ultimate_ready,
+            "ultimate_charge": self.player.ultimate_charge,
         }
         self.save_system.save_game(slot, state)
 
@@ -669,13 +889,40 @@ class Game:
         self.selected_character = characters.index(self.character_type) if self.character_type in characters else 0
         self.selected_difficulty = difficulties.index(self.difficulty_key) if self.difficulty_key in difficulties else 1
 
-        self.player = Player(0, 0, self.character_type, self.difficulty_config)
+        self.floor_number = data.get("floor_number", 1)
+        dungeon_seed = data.get("dungeon_seed", None)
+        self.dungeon = DungeonFloor(self.floor_number, seed=dungeon_seed)
+
+        rooms_explored = data.get("rooms_explored", [])
+        rooms_cleared = data.get("rooms_cleared", [])
+        rooms_enemies_spawned = data.get("rooms_enemies_spawned", [])
+        rooms_locked = data.get("rooms_locked", [])
+        for i, room in enumerate(self.dungeon.rooms):
+            if i < len(rooms_explored):
+                room.explored = rooms_explored[i]
+            if i < len(rooms_cleared):
+                room.cleared = rooms_cleared[i]
+            if i < len(rooms_enemies_spawned):
+                room.enemies_spawned = rooms_enemies_spawned[i]
+            elif room.cleared:
+                room.enemies_spawned = True
+            if i < len(rooms_locked):
+                if rooms_locked[i]:
+                    self.dungeon.lock_room(room)
+
+        player_x = data.get("player_x", self.dungeon.entrance_room.center_px)
+        player_y = data.get("player_y", self.dungeon.entrance_room.center_py)
+
+        self.player = Player(player_x, player_y, self.character_type, self.difficulty_config)
+        self.player.dungeon = self.dungeon
         self.weapon = Weapon(self.player)
         self.bullets = []
         self.enemies = []
         self.exp_orbs = []
         self.coins = []
         self.wave_manager = WaveManager(self.difficulty_config)
+        self.wave_manager.floor_number = self.floor_number
+        self.wave_manager.rooms_cleared = data.get("rooms_cleared_count", 0)
         self.upgrade_system = UpgradeSystem(self.character_type)
         self.ultimate_system = UltimateSystem()
         self.skill_system = SkillSystem()
@@ -706,10 +953,30 @@ class Game:
         self.player.applied_upgrades = data.get("applied_upgrades", [])
         self.player.purchased_items = data.get("purchased_items", [])
 
+        # 恢复技能和大招冷却状态
+        self.player.skill_cooldown = data.get("skill_cooldown", 0.0)
+        self.player.skill_ready = data.get("skill_ready", True)
+        self.player.ultimate_ready = data.get("ultimate_ready", True)
+        self.player.ultimate_charge = data.get("ultimate_charge", self.player.ultimate_cooldown_max)
+
         self.wave_manager.wave = data.get("wave", 1)
         self.wave_manager.wave_timer = data.get("wave_timer", 0)
         self.wave_manager.total_time = data.get("total_time", 0)
         self.last_wave = self.wave_manager.wave
+
+        self.current_room = self.dungeon.get_room_at(player_x, player_y)
+        self.last_room = self.current_room
+        self.camera_x = player_x - SCREEN_WIDTH // 2
+        self.camera_y = player_y - SCREEN_HEIGHT // 2
+
+        # 恢复锁定房间中的敌人
+        for room in self.dungeon.rooms:
+            if room.locked and room.enemies_spawned and not room.cleared:
+                if room.room_type == "boss":
+                    enemies = self.wave_manager.spawn_boss_for_room(room, self.floor_number, self.dungeon)
+                else:
+                    enemies = self.wave_manager.spawn_for_room(room, self.floor_number, self.dungeon)
+                self.enemies.extend(enemies)
 
         self.state = "playing"
 
@@ -721,6 +988,7 @@ class Game:
             "character": char_name,
             "difficulty": diff_name,
             "wave": self.wave_manager.wave,
+            "floor": self.floor_number,
             "kills": self.player.kills,
             "total_time": self.wave_manager.total_time,
             "level": self.player.level,
@@ -767,17 +1035,15 @@ class Game:
             return
 
         # Playing state
-        # 背景色随波次渐变
-        wave_factor = min(1.0, (self.wave_manager.wave - 1) / 15.0)
-        bg_r = int(15 + wave_factor * 10)
-        bg_g = int(15 - wave_factor * 10)
-        bg_b = int(25 + wave_factor * 15)
-        self.screen.fill((bg_r, max(0, bg_g), bg_b))
+        dt = self.clock.get_time() / 1000.0
+        if dt > 0.05:
+            dt = 0.05
 
-        camera_x = self.player.x - SCREEN_WIDTH // 2 + self.screen_shake.offset_x
-        camera_y = self.player.y - SCREEN_HEIGHT // 2 + self.screen_shake.offset_y
+        self.screen.fill((10, 8, 15))
 
-        self._draw_ground(camera_x, camera_y)
+        camera_x, camera_y = self._calculate_camera(dt)
+
+        self._draw_dungeon(camera_x, camera_y)
 
         for coin in self.coins:
             coin.draw(self.screen, camera_x, camera_y)
@@ -806,6 +1072,24 @@ class Game:
             self.wave_manager, self.ultimate_system
         )
 
+        # 小地图
+        self.minimap.draw(self.screen, self.dungeon, self.current_room, self.player.x, self.player.y)
+
+        # 楼层信息
+        self._draw_floor_info()
+
+        # 房间公告
+        if self.room_announce_timer > 0:
+            self._draw_room_announce()
+
+        # 楼层过渡效果
+        if self.floor_transition:
+            alpha = int(255 * (self.floor_transition_timer / 1.0))
+            overlay = pygame.Surface((SCREEN_WIDTH, SCREEN_HEIGHT))
+            overlay.fill((0, 0, 0))
+            overlay.set_alpha(alpha)
+            self.screen.blit(overlay, (0, 0))
+
         if self.upgrade_system.choosing:
             self.ui.draw_upgrade_menu(self.screen, self.upgrade_system.choices)
 
@@ -823,42 +1107,85 @@ class Game:
 
         pygame.display.flip()
 
-    def _draw_ground(self, camera_x, camera_y):
-        grid_size = 100
-        wave_factor = min(1.0, (self.wave_manager.wave - 1) / 15.0)
-        grid_color = (
-            int(40 + wave_factor * 15),
-            int(40 - wave_factor * 10),
-            int(60 + wave_factor * 20)
-        )
-        dot_color = (
-            int(55 + wave_factor * 20),
-            int(55 - wave_factor * 10),
-            int(85 + wave_factor * 20)
-        )
+    def _draw_floor_info(self):
+        try:
+            font = pygame.font.Font("C:/Windows/Fonts/msyh.ttc", 16)
+        except (FileNotFoundError, OSError):
+            font = pygame.font.Font(None, 18)
+        text = font.render(f"地下 {self.floor_number} 层", True, (180, 180, 200))
+        self.screen.blit(text, (SCREEN_WIDTH - 200, 195))
 
-        start_wx = int(camera_x // grid_size) * grid_size
-        start_wy = int(camera_y // grid_size) * grid_size
+    def _draw_room_announce(self):
+        try:
+            font = pygame.font.Font("C:/Windows/Fonts/msyh.ttc", 28)
+        except (FileNotFoundError, OSError):
+            font = pygame.font.Font(None, 32)
+        alpha = min(1.0, self.room_announce_timer * 2)
+        text = font.render(self.room_announce_text, True, (255, 255, 100))
+        text.set_alpha(int(alpha * 255))
+        rect = text.get_rect(center=(SCREEN_WIDTH // 2, 100))
+        self.screen.blit(text, rect)
 
-        x = start_wx
-        while x < camera_x + SCREEN_WIDTH + grid_size:
-            sx = int(x - camera_x)
-            pygame.draw.line(self.screen, grid_color, (sx, 0), (sx, SCREEN_HEIGHT))
-            x += grid_size
+    def _draw_dungeon(self, camera_x, camera_y):
+        ts = TILE_SIZE
+        start_tx = max(0, int(camera_x // ts))
+        start_ty = max(0, int(camera_y // ts))
+        end_tx = min(self.dungeon.map_width, int((camera_x + SCREEN_WIDTH) // ts) + 2)
+        end_ty = min(self.dungeon.map_height, int((camera_y + SCREEN_HEIGHT) // ts) + 2)
 
-        y = start_wy
-        while y < camera_y + SCREEN_HEIGHT + grid_size:
-            sy = int(y - camera_y)
-            pygame.draw.line(self.screen, grid_color, (0, sy), (SCREEN_WIDTH, sy))
-            y += grid_size
+        floor_depth_factor = min(1.0, (self.floor_number - 1) / 10.0)
 
-        gx = start_wx
-        while gx < camera_x + SCREEN_WIDTH + grid_size:
-            gy = start_wy
-            while gy < camera_y + SCREEN_HEIGHT + grid_size:
-                sx = int(gx - camera_x)
-                sy = int(gy - camera_y)
-                if 0 <= sx < SCREEN_WIDTH and 0 <= sy < SCREEN_HEIGHT:
-                    pygame.draw.circle(self.screen, dot_color, (sx, sy), 2)
-                gy += grid_size
-            gx += grid_size
+        for ty in range(start_ty, end_ty):
+            for tx in range(start_tx, end_tx):
+                tile = self.dungeon.tile_map[ty][tx]
+                sx = int(tx * ts - camera_x)
+                sy = int(ty * ts - camera_y)
+
+                if tile == TILE_FLOOR:
+                    base_r = int(25 + floor_depth_factor * 10)
+                    base_g = int(22 + floor_depth_factor * 5)
+                    base_b = int(30 + floor_depth_factor * 15)
+                    variation = ((tx * 7 + ty * 13) % 5) - 2
+                    color = (base_r + variation, base_g + variation, base_b + variation)
+                    pygame.draw.rect(self.screen, color, (sx, sy, ts, ts))
+                    if (tx + ty) % 6 == 0:
+                        pygame.draw.circle(self.screen, (base_r + 8, base_g + 6, base_b + 8),
+                                           (sx + ts // 2, sy + ts // 2), 1)
+
+                elif tile == TILE_WALL:
+                    wr = int(45 + floor_depth_factor * 20)
+                    wg = int(40 + floor_depth_factor * 10)
+                    wb = int(55 + floor_depth_factor * 25)
+                    variation = ((tx * 11 + ty * 17) % 7) - 3
+                    color = (wr + variation, wg + variation, wb + variation)
+                    pygame.draw.rect(self.screen, color, (sx, sy, ts, ts))
+                    pygame.draw.rect(self.screen, (wr + 15, wg + 12, wb + 15), (sx, sy, ts, ts), 1)
+                    if (tx + ty) % 3 == 0:
+                        pygame.draw.line(self.screen, (wr - 10, wg - 8, wb - 10),
+                                         (sx + 2, sy + ts // 2), (sx + ts - 2, sy + ts // 2), 1)
+
+                elif tile == TILE_DOOR:
+                    pygame.draw.rect(self.screen, (25, 22, 30), (sx, sy, ts, ts))
+                    pygame.draw.rect(self.screen, (100, 80, 40), (sx + 4, sy + 2, ts - 8, ts - 4))
+                    pygame.draw.rect(self.screen, (140, 110, 50), (sx + 4, sy + 2, ts - 8, ts - 4), 2)
+                    pygame.draw.circle(self.screen, (200, 180, 80), (sx + ts // 2 + 4, sy + ts // 2), 3)
+
+                elif tile == TILE_DOOR_LOCKED:
+                    pygame.draw.rect(self.screen, (25, 22, 30), (sx, sy, ts, ts))
+                    pygame.draw.rect(self.screen, (80, 20, 20), (sx + 4, sy + 2, ts - 8, ts - 4))
+                    pygame.draw.rect(self.screen, (160, 40, 40), (sx + 4, sy + 2, ts - 8, ts - 4), 2)
+                    pygame.draw.line(self.screen, (200, 60, 60),
+                                     (sx + 8, sy + 8), (sx + ts - 8, sy + ts - 8), 2)
+                    pygame.draw.line(self.screen, (200, 60, 60),
+                                     (sx + ts - 8, sy + 8), (sx + 8, sy + ts - 8), 2)
+
+                elif tile == TILE_STAIRS:
+                    pygame.draw.rect(self.screen, (25, 22, 30), (sx, sy, ts, ts))
+                    pygame.draw.rect(self.screen, (200, 180, 50), (sx + 2, sy + 2, ts - 4, ts - 4))
+                    pygame.draw.rect(self.screen, (255, 220, 80), (sx + 2, sy + 2, ts - 4, ts - 4), 2)
+                    # 楼梯图案
+                    for i in range(3):
+                        step_y = sy + 6 + i * 8
+                        step_w = ts - 8 - i * 4
+                        pygame.draw.rect(self.screen, (180, 150, 30),
+                                         (sx + 4 + i * 2, step_y, step_w, 5))

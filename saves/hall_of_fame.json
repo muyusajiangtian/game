@@ -1,0 +1,101 @@
+[
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 5,
+    "floor": 2,
+    "kills": 190,
+    "total_time": 348.151999999988,
+    "level": 13,
+    "total_coins": 243,
+    "date": "2026-06-05 00:04"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 3,
+    "floor": 1,
+    "kills": 91,
+    "total_time": 304.48899999997275,
+    "level": 8,
+    "total_coins": 86,
+    "date": "2026-06-05 00:14"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 2,
+    "floor": 1,
+    "kills": 70,
+    "total_time": 207.63499999997202,
+    "level": 7,
+    "total_coins": 57,
+    "date": "2026-06-04 23:40"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 2,
+    "floor": 1,
+    "kills": 66,
+    "total_time": 204.82899999997304,
+    "level": 7,
+    "total_coins": 54,
+    "date": "2026-06-04 23:39"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 2,
+    "floor": 1,
+    "kills": 65,
+    "total_time": 202.47499999997382,
+    "level": 7,
+    "total_coins": 54,
+    "date": "2026-06-04 23:39"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 2,
+    "floor": 1,
+    "kills": 65,
+    "total_time": 202.07999999997406,
+    "level": 7,
+    "total_coins": 54,
+    "date": "2026-06-04 23:40"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 1,
+    "floor": 1,
+    "kills": 18,
+    "total_time": 24.346999999999397,
+    "level": 3,
+    "total_coins": 12,
+    "date": "2026-06-04 23:31"
+  },
+  {
+    "character": "战士",
+    "difficulty": "困难",
+    "wave": 1,
+    "floor": 1,
+    "kills": 12,
+    "total_time": 15.375999999999916,
+    "level": 2,
+    "total_coins": 9,
+    "date": "2026-06-05 00:07"
+  },
+  {
+    "character": "弓手",
+    "difficulty": "困难",
+    "wave": 1,
+    "floor": 1,
+    "kills": 3,
+    "total_time": 5.792000000000016,
+    "level": 1,
+    "total_coins": 3,
+    "date": "2026-06-05 00:05"
+  }
+]
